@@ -5,6 +5,7 @@
 from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse
 from pathlib import Path
+import json
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -96,6 +97,7 @@ async def preview(
             "required": f.required,
             "source_type": f.source_type,
             "field_type": f.field_type,
+            "options": json.loads(f.options) if f.options else None,
             "sort_order": f.sort_order,
         }
         for f in result.scalars().all()
@@ -124,7 +126,7 @@ async def preview(
         all_extracted.extend(extracted)
 
     # 4. 合并字段
-    form_fields = merge_fields(profile_dict, all_extracted, template_fields)
+    form_fields = merge_fields(profile_dict, all_extracted, template_fields, scenario_type)
     missing = get_missing_fields(form_fields)
 
     # 5. 更新任务状态

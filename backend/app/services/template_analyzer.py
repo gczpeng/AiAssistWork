@@ -142,6 +142,18 @@ DESC_RULES = {
     "项目": ("project_name", "text", False),
     "项目编号": ("project_no", "text", False),
     "任务编号": ("task_no", "text", False),
+
+    # 选择类（复选框组标签）
+    "报销类别": ("expense_category", "select", True),
+    "费用类别": ("expense_category", "select", False),
+    "费用类型": ("expense_category", "select", False),
+}
+
+# 报销场景 → 报销类别智能映射
+SCENARIO_CATEGORY_MAP = {
+    "travel": "差旅费",
+    "reception": "业务招待费",
+    "office_purchase": "办公费",
 }
 
 # 用于未识别描述的默认值
@@ -203,6 +215,73 @@ def _is_blank_or_underscores(text: str) -> bool:
     if re.match(r'^[\s_\-—·.。]+$', cleaned):
         return True
     return False
+
+
+# 复选框模式：□选项名 或 ☑选项名
+CHECKBOX_RE = re.compile(r'[□☑]\s*(\S+)')
+
+
+def _detect_checkboxes(doc, fields: list, seen_keys: set, add_field_fn):
+    """
+    检测文档中的复选框组（□选项1  ☑选项2  □选项3 模式），
+    为每组创建一个 field_type="select" 的字段，附带 options 列表。
+    """
+    # 收集所有包含 □/☑ 的文本
+    texts_to_scan = []
+
+    for para in doc.paragraphs:
+        text = para.text.strip()
+        if text and ('□' in text or '☑' in text):
+            texts_to_scan.append(text)
+
+    for table in doc.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                text = cell.text.strip()
+                if text and ('□' in text or '☑' in text):
+                    texts_to_scan.append(text)
+
+    for text in texts_to_scan:
+        # 提取所有选项
+        options = CHECKBOX_RE.findall(text)
+        if len(options) < 2:
+            continue  # 单个复选框（如 □其他）不构成选择组
+
+        # 提取组标签：复选框前的 "标签：" 或 "标签" 文本
+        first_box_pos = text.find('□') if '□' in text else text.find('☑')
+        prefix = text[:first_box_pos].strip()
+        # 去除尾部冒号和空格
+        group_label = re.sub(r'[：:\s]+$', '', prefix).strip()
+
+        if not group_label or len(group_label) > 20:
+            continue
+
+        # 通过 DESC_RULES 查找 field_key
+        rule = _match_description(group_label)
+        if rule:
+            field_key, _, required = rule
+        else:
+            field_key = f"select_{len(fields)}"
+
+        # 跳过已存在的字段（如 department 可能已被标记识别）
+        if field_key in seen_keys:
+            # 升级已有字段为 select 类型（合并复选框选项）
+            for f in fields:
+                if f["field_key"] == field_key:
+                    f["field_type"] = "select"
+                    f["options"] = options
+                    break
+            continue
+
+        add_field_fn(
+            field_key=field_key,
+            field_label=group_label,
+            source_type=SOURCE_PROFILE,  # 复选框组通常可从档案/场景推断
+            field_type="select",
+            required=required if rule else False,
+        )
+        # 将 options 附加到最后添加的字段
+        fields[-1]["options"] = options
 
 
 def analyze_template(file_path: str) -> list[dict]:
@@ -364,5 +443,8 @@ def analyze_template(file_path: str) -> list[dict]:
             if rule:
                 field_key, field_type, required = rule
                 _add_field(field_key, label, source_type, field_type, required)
+
+    # ── 第四步：检测复选框组（□/☑ 模式）─────────────────
+    _detect_checkboxes(doc, fields, seen_keys, _add_field)
 
     return fields

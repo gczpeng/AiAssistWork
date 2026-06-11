@@ -58,6 +58,7 @@ class TemplateField(Base):
     required: Mapped[bool] = mapped_column(Boolean, default=False)
     source_type: Mapped[str] = mapped_column(Text, default="manual")  # profile/ai/manual/mixed
     field_type: Mapped[str] = mapped_column(Text, default="text")  # text/date/number/select/textarea
+    options: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON-encoded options for select type
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
 
     template: Mapped["Template"] = relationship("Template", back_populates="fields")

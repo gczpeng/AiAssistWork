@@ -1,4 +1,4 @@
-import { Card, Input, DatePicker, InputNumber, Tag, Space, Typography, Row, Col } from 'antd'
+import { Card, Input, DatePicker, InputNumber, Tag, Space, Typography, Row, Col, Radio } from 'antd'
 import dayjs from 'dayjs'
 import { CheckCircleOutlined, EditOutlined, ExclamationCircleOutlined, RobotOutlined, UserOutlined } from '@ant-design/icons'
 
@@ -28,6 +28,19 @@ export default function FieldEditor({ fields = [], onChange }) {
   function renderInput(field) {
     const value = field.value || ''
     switch (field.field_type) {
+      case 'select':
+        return (
+          <Radio.Group
+            value={value}
+            onChange={(e) => handleFieldChange(field.field_key, e.target.value)}
+          >
+            <Space wrap>
+              {(field.options || []).map((opt) => (
+                <Radio key={opt} value={opt}>{opt}</Radio>
+              ))}
+            </Space>
+          </Radio.Group>
+        )
       case 'date':
         return (
           <DatePicker
@@ -74,6 +87,10 @@ export default function FieldEditor({ fields = [], onChange }) {
     missing: fields.filter((f) => f.status === 'missing'),
   }
 
+  function fieldColSpan(field) {
+    return field.field_type === 'select' ? 24 : 12
+  }
+
   return (
     <div>
       {/* 缺失字段（优先展示） */}
@@ -85,7 +102,7 @@ export default function FieldEditor({ fields = [], onChange }) {
         >
           <Row gutter={[16, 12]}>
             {grouped.missing.map((field) => (
-              <Col span={12} key={field.field_key}>
+              <Col span={fieldColSpan(field)} key={field.field_key}>
                 <div>
                   <Space size={4} style={{ marginBottom: 4 }}>
                     <Text strong>{field.field_label}</Text>
@@ -108,7 +125,7 @@ export default function FieldEditor({ fields = [], onChange }) {
         >
           <Row gutter={[16, 12]}>
             {grouped.modified.map((field) => (
-              <Col span={12} key={field.field_key}>
+              <Col span={fieldColSpan(field)} key={field.field_key}>
                 <div>
                   <Space size={4} style={{ marginBottom: 4 }}>
                     <Text strong>{field.field_label}</Text>
@@ -131,7 +148,7 @@ export default function FieldEditor({ fields = [], onChange }) {
         >
           <Row gutter={[16, 12]}>
             {grouped.auto_filled.map((field) => (
-              <Col span={12} key={field.field_key}>
+              <Col span={fieldColSpan(field)} key={field.field_key}>
                 <div>
                   <Space size={4} style={{ marginBottom: 4 }}>
                     <Text strong>{field.field_label}</Text>
@@ -154,7 +171,7 @@ export default function FieldEditor({ fields = [], onChange }) {
         >
           <Row gutter={[16, 12]}>
             {grouped.profile_filled.map((field) => (
-              <Col span={12} key={field.field_key}>
+              <Col span={fieldColSpan(field)} key={field.field_key}>
                 <div>
                   <Space size={4} style={{ marginBottom: 4 }}>
                     <Text strong>{field.field_label}</Text>

@@ -5,6 +5,7 @@
 from fastapi import APIRouter, Depends, UploadFile, File, Form
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+import json
 
 from app.database import get_db
 from app.models import Template, TemplateField
@@ -99,6 +100,7 @@ async def update_template_fields(
             required=f.required,
             source_type=f.source_type,
             field_type=f.field_type,
+            options=json.dumps(f.options, ensure_ascii=False) if f.options else None,
             sort_order=idx,
         )
         db.add(field)

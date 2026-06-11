@@ -116,6 +116,9 @@ def fill_word_template(template_path: str, fields: dict, output_path: str,
     # ── 第二步：处理简写标记 【P】【A】【M】────────────────
     _process_simple_markers(doc, fields, label_fields)
 
+    # ── 第三步：处理复选框组（□/☑ 模式）────────────────────
+    _process_checkboxes(doc, fields)
+
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     doc.save(output_path)
     return output_path
@@ -155,6 +158,92 @@ def _extract_label_hint(text: str) -> str:
         # 取最后一个（最靠近标记的）标签
         return re.sub(r'[：:：\s]+$', '', pairs[-1]).strip()
     return ""
+
+
+# 复选框模式
+_CHECKBOX_OPTION_RE = re.compile(r'([□☑])\s*(\S+)')
+
+
+def _process_checkboxes(doc, fields: dict):
+    """
+    处理文档中的复选框组（□/☑ 模式）。
+    根据字段值自动勾选对应选项，取消其他选项。
+
+    逻辑：
+    1. 扫描段落和表格单元格中的 □/☑ 文本
+    2. 提取组标签（复选框前的文字）→ 通过 DESC_RULES 查找 field_key
+    3. 用 fields[field_key] 的值匹配选项名
+    4. 将匹配选项前的 □→☑，将其他选项前的 ☑→□
+    """
+    def _process_text(text: str) -> str:
+        """处理单行文本中的复选框，返回替换后的文本。"""
+        # 检查是否包含复选框
+        if '□' not in text and '☑' not in text:
+            return text
+
+        # 提取所有选项
+        options = _CHECKBOX_OPTION_RE.findall(text)
+        if len(options) < 2:
+            return text  # 单个复选框不处理
+
+        # 提取组标签
+        first_box_pos = text.find('□') if '□' in text else text.find('☑')
+        prefix = text[:first_box_pos].strip()
+        group_label = re.sub(r'[：:\s]+$', '', prefix).strip()
+
+        if not group_label:
+            return text
+
+        # 通过 DESC_RULES 查找 field_key → 获取选中值
+        rule = _match_description(group_label)
+        if not rule:
+            return text
+        field_key = rule[0]
+        selected_value = fields.get(field_key, "")
+        if not selected_value:
+            return text
+
+        # 执行替换：选中项 □→☑，未选中项 ☑→□
+        def _toggle(m):
+            box_char = m.group(1)
+            option_name = m.group(2)
+            if option_name == selected_value:
+                return '☑' + option_name
+            else:
+                return '□' + option_name
+
+        return _CHECKBOX_OPTION_RE.sub(_toggle, text)
+
+    # 处理段落
+    for para in doc.paragraphs:
+        text = para.text
+        if '□' not in text and '☑' not in text:
+            continue
+        new_text = _process_text(text)
+        if new_text != text:
+            if para.runs:
+                para.runs[0].text = new_text
+                for run in para.runs[1:]:
+                    run.text = ""
+            else:
+                para.text = new_text
+
+    # 处理表格单元格
+    for table in doc.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                for para in cell.paragraphs:
+                    text = para.text
+                    if '□' not in text and '☑' not in text:
+                        continue
+                    new_text = _process_text(text)
+                    if new_text != text:
+                        if para.runs:
+                            para.runs[0].text = new_text
+                            for run in para.runs[1:]:
+                                run.text = ""
+                        else:
+                            para.text = new_text
 
 
 def _process_simple_markers(doc, fields: dict, label_fields: dict):

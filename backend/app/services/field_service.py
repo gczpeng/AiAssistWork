@@ -5,10 +5,19 @@
 from app.schemas import FormField
 
 
+# 报销场景 → 报销类别智能映射
+SCENARIO_CATEGORY_MAP = {
+    "travel": "差旅费",
+    "reception": "业务招待费",
+    "office_purchase": "办公费",
+}
+
+
 def merge_fields(
     profile: dict | None,
     extracted_fields: list[dict],
     template_fields: list[dict],
+    scenario_type: str | None = None,
 ) -> list[FormField]:
     """
     合并三类字段来源，生成预填表单。
@@ -17,6 +26,7 @@ def merge_fields(
         profile: 用户个人档案 dict，如 {"name": "张三", "department": "技术部", ...}
         extracted_fields: AI 抽取的字段列表，如 [{"field_key": "amount", "value": "680.00"}, ...]
         template_fields: 模板定义的字段列表，如 [{"field_key": "applicant_name", "source_type": "profile", ...}]
+        scenario_type: 报销场景类型，用于 select 字段智能匹配
 
     Returns:
         合并后的 FormField 列表，每个字段带有 source 和 status。
@@ -45,6 +55,7 @@ def merge_fields(
     for tf in template_fields:
         field_key = tf["field_key"]
         source_type = tf.get("source_type", "manual")
+        field_type = tf.get("field_type", "text")
         value = ""
         source = "manual"
         status = "missing"
@@ -73,6 +84,17 @@ def merge_fields(
                 source = "ai"
                 status = "auto_filled"
 
+        # ── select 字段智能匹配 ──
+        if field_type == "select" and not value:
+            options = tf.get("options") or []
+            if field_key == "expense_category" and scenario_type:
+                # 报销类别：根据场景类型自动匹配
+                matched = SCENARIO_CATEGORY_MAP.get(scenario_type, "")
+                if matched and matched in options:
+                    value = matched
+                    source = "profile"
+                    status = "profile_filled"
+
         result.append(FormField(
             field_key=field_key,
             field_label=tf.get("field_label", field_key),
@@ -80,7 +102,8 @@ def merge_fields(
             source=source,
             status=status,
             required=tf.get("required", False),
-            field_type=tf.get("field_type", "text"),
+            field_type=field_type,
+            options=tf.get("options"),
         ))
 
     return result

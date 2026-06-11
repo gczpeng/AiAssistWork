@@ -5,7 +5,7 @@ Pydantic schemas — 请求/响应数据校验与序列化。
 from datetime import datetime
 from typing import Any, Generic, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 T = TypeVar("T")
 
@@ -75,6 +75,7 @@ class TemplateFieldBase(BaseModel):
     required: bool = False
     source_type: str = "manual"
     field_type: str = "text"
+    options: list[str] | None = None  # 选项列表，用于 select 类型
     sort_order: int = 0
 
 
@@ -91,6 +92,18 @@ class TemplateFieldOut(TemplateFieldBase):
     template_id: int
 
     model_config = {"from_attributes": True}
+
+    @field_validator("options", mode="before")
+    @classmethod
+    def parse_options_json(cls, v):
+        """将 DB 中的 JSON 字符串转为 list。"""
+        if isinstance(v, str):
+            import json
+            try:
+                return json.loads(v)
+            except (json.JSONDecodeError, ValueError):
+                return None
+        return v
 
 
 class TemplateFieldListUpdate(BaseModel):
@@ -155,6 +168,7 @@ class FormField(BaseModel):
     status: str = "missing"  # profile_filled / auto_filled / missing / modified / confirmed
     required: bool = False
     field_type: str = "text"
+    options: list[str] | None = None  # 选项列表，用于 select 类型
 
 
 class PreviewResponse(BaseModel):
