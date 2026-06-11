@@ -186,8 +186,8 @@ def _make_field(field_key: str, field_label: str, source_type: str,
 
 
 # ── 核心识别正则 ──────────────────────────────────────
-# 匹配 【P】 【A】 【M】 或 【P:描述】 【A:描述】 【M:描述】
-MARKER_RE = re.compile(r'【([PAM])(?::(.+?))?】')
+# 匹配 【P】 【A】 【M】 或 【P:描述】 【A:描述】 【M:描述】 以及 【M:】（空描述）
+MARKER_RE = re.compile(r'【([PAM])(?::(.*?))?】')
 
 # 匹配单个简写标记占满整格的情况
 FULL_MARKER_RE = re.compile(r'^【([PAM])】$')
@@ -234,6 +234,14 @@ def analyze_template(file_path: str) -> list[dict]:
         order += 1
 
     # ── 第一步：扫描所有文本中的标记 ──────────────────────
+    def _extract_inline_label(text: str, pos: int) -> str:
+        """从标记前方文本中提取行内标签。"""
+        prefix = text[:pos]
+        matches = re.findall(r'([^\s：:【】\d]{2,20}?)\s*[：:]*\s*$', prefix)
+        if matches:
+            return re.sub(r'[：:：\s]+$', '', matches[-1]).strip()
+        return ""
+
     def _scan_text(text: str, label_hint: str = ""):
         """扫描文本中的标记，返回是否发现标记。"""
         markers = list(MARKER_RE.finditer(text))
@@ -242,9 +250,8 @@ def analyze_template(file_path: str) -> list[dict]:
 
         for m in markers:
             marker_type = m.group(1)
-            desc = m.group(2)  # 可能为 None（简写格式）
+            desc = m.group(2)  # None=简写, ""=空描述, "文字"=完整描述
             source_type = MARKER_TYPE_MAP.get(marker_type, SOURCE_MANUAL)
-            label = desc or label_hint
 
             if desc:
                 # 完整格式：【A:出发日期】
@@ -252,20 +259,22 @@ def analyze_template(file_path: str) -> list[dict]:
                 if rule:
                     field_key, field_type, required = rule
                 else:
-                    # 未匹配到的描述，自动生成 field_key
                     field_key = f"f_{order}"
                     field_type = DEFAULT_FIELD_TYPE
                     required = DEFAULT_REQUIRED
-                _add_field(field_key, label, source_type, field_type, required)
+                _add_field(field_key, desc, source_type, field_type, required)
             else:
-                # 简写格式：【P】— 用标签推断
-                rule = _match_description(label_hint)
-                if rule:
-                    field_key, field_type, required = rule
-                    _add_field(field_key, label_hint, source_type, field_type, required)
-                else:
-                    field_key = f"f_{order}"
-                    _add_field(field_key, label_hint or f"字段{order}", source_type)
+                # 简写格式 【P】 或空描述格式 【M:】— 用标签推断
+                # 优先用行内标签，回退到 label_hint
+                label = _extract_inline_label(text, m.start()) or label_hint
+                if label:
+                    rule = _match_description(label)
+                    if rule:
+                        field_key, field_type, required = rule
+                        _add_field(field_key, label, source_type, field_type, required)
+                        continue
+                field_key = f"f_{order}"
+                _add_field(field_key, label or f"字段{order}", source_type)
 
         return True
 
@@ -317,8 +326,8 @@ def analyze_template(file_path: str) -> list[dict]:
                     continue
                 scanned_cells.add(cid)
                 cell_text = cell.text.strip()
-                # 只处理包含完整标记 【X:描述】 的单元格
-                full_markers = re.findall(r'【[PAM]:.+?】', cell_text)
+                # 只处理包含完整标记 【X:描述】 或空描述标记 【X:】 的单元格
+                full_markers = re.findall(r'【[PAM]:.*?】', cell_text)
                 if full_markers:
                     _scan_text(cell_text)
 
@@ -333,7 +342,7 @@ def analyze_template(file_path: str) -> list[dict]:
         if not MARKER_RE.search(text):
             continue
 
-        # 如果段落包含完整格式 【X:描述】，直接扫描
+        # 如果段落包含完整格式 【X:描述】或空描述【X:】，直接扫描
         if re.search(r'【[PAM]:.+?】', text):
             _scan_text(text)
             continue
