@@ -121,6 +121,8 @@ DESC_RULES = {
     "出差事由": ("expense_reason", "textarea", True),
     "报销事由及费用明细": ("expense_reason", "textarea", True),
     "费用明细": ("expense_reason", "textarea", False),
+    "费用情况": ("expense_reason", "textarea", False),
+    "费用预估": ("expense_reason", "textarea", False),
     "接待事由": ("expense_reason", "textarea", True),
     "原因": ("expense_reason", "textarea", False),
     "说明": ("remark", "textarea", False),

@@ -27,6 +27,7 @@ from app.services.llm_service import extract_fields as llm_extract_fields
 from app.services.ocr_service import generate_summary
 from app.services.document_service import (
     build_fields_dict,
+    build_label_fields,
     build_marker_to_field_map,
     fill_word_template,
     generate_package,
@@ -172,9 +173,10 @@ async def generate_docs(
 
     # 构建字段字典
     fields_dict = build_fields_dict(body.form_fields)
+    label_fields = build_label_fields(body.form_fields)
     docx_name = f"报销申请_{task.scenario_type}_{body.task_id}.docx"
     docx_path = str(output_dir / docx_name)
-    fill_word_template(template.file_path, fields_dict, docx_path)
+    fill_word_template(template.file_path, fields_dict, docx_path, label_fields)
 
     # 记录生成的 Word 文件
     docx_record = GeneratedFile(

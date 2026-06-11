@@ -3,8 +3,9 @@
 
 替换流程：
   1. 先把 【P:描述】【A:描述】【M:描述】完整标记 → 替换为对应值（混合内容场景）
-  2. 再把 【P】【A】【M】简写标记 → 根据相邻标签查找对应值（单独占格场景）
-  3. 最后把 {{field_key}} 原始占位符 → 替换为对应值（向后兼容）
+  2. 把 【P:】【A:】【M:】空描述标记 → 替换为空串或根据上下文推断
+  3. 把 {{field_key}} 原始占位符 → 替换为对应值（向后兼容）
+  4. 把 【P】【A】【M】简写标记 → 根据标签文字查找对应值（段落+表格）
 """
 
 import re
@@ -17,13 +18,18 @@ from app.services.file_service import ensure_output_dir
 from app.services.template_analyzer import _match_description, MARKER_TYPE_MAP
 
 PLACEHOLDER_RE = re.compile(r"\{\{(\w+)\}\}")
-# 完整标记：【P:描述】（有描述的）
+# 完整标记：【P:描述】（有描述的，描述至少1个字符）
 FULL_MARKER_RE = re.compile(r'【([PAM]):(.+?)】')
-# 简写标记：【P】（无描述的，整个文本就是标记或标记前有标签）
+# 空描述标记：【P:】（冒号后无描述）
+EMPTY_DESC_MARKER_RE = re.compile(r'【([PAM]):】')
+# 简写标记：【P】（无冒号的）
 SIMPLE_MARKER_RE = re.compile(r'【([PAM])】')
+# 通用标记：匹配所有 【X】/【X:...】/【X:】
+ANY_MARKER_RE = re.compile(r'【([PAM])(?::(.*?))?】')
 
 
-def fill_word_template(template_path: str, fields: dict, output_path: str) -> str:
+def fill_word_template(template_path: str, fields: dict, output_path: str,
+                        label_fields: dict = None) -> str:
     """
     填充 Word 模板，支持三种占位符格式。
 
@@ -31,61 +37,237 @@ def fill_word_template(template_path: str, fields: dict, output_path: str) -> st
         template_path: 模板文件路径
         fields: 字段映射，如 {"applicant_name": "张三", ...}
         output_path: 输出文件路径
+        label_fields: 标签到值的映射，如 {"费用情况": "交通费..."}，优先于 DESC_RULES
     """
+    if label_fields is None:
+        label_fields = {}
     doc = Document(template_path)
+
+    def _resolve_by_label(label: str) -> str:
+        """通过标签查找字段值：先查 DESC_RULES → field_key → fields，再查 label_fields。"""
+        if label:
+            rule = _match_description(label)
+            if rule:
+                val = fields.get(rule[0], "")
+                if val:
+                    return val
+            val = label_fields.get(label, "")
+            if val:
+                return val
+        return ""
 
     def _replace_full_markers(text: str) -> str:
         """替换 【A:出发日期】 格式的完整标记。"""
         def _repl(m):
-            desc = m.group(2)
-            rule = _match_description(desc)
-            if rule:
-                field_key = rule[0]
-                return str(fields.get(field_key, ""))
-            return ""
+            return _resolve_by_label(m.group(2))
         return FULL_MARKER_RE.sub(_repl, text)
+
+    def _replace_empty_desc_markers(text: str, label_hint: str = "") -> str:
+        """替换 【M:】 格式的空描述标记，优先使用行内标签推断。"""
+        def _repl(m):
+            inline_label = _extract_label_from_prefix(text[:m.start()])
+            label = inline_label or label_hint
+            return _resolve_by_label(label)
+        return EMPTY_DESC_MARKER_RE.sub(_repl, text)
 
     def _replace_placeholders(text: str) -> str:
         """替换 {{field_key}} 格式的原始占位符。"""
         return PLACEHOLDER_RE.sub(lambda m: str(fields.get(m.group(1), "")), text)
 
-    def _replace_all(text: str) -> str:
-        """按优先级替换所有格式。"""
+    def _replace_all(text: str, label_hint: str = "") -> str:
+        """替换完整标记和占位符（不含空描述标记——需要完整段落上下文）。"""
         text = _replace_full_markers(text)
         text = _replace_placeholders(text)
         return text
 
-    # ── 第一步：处理完整标记和 {{}} 占位符 ─────────────────
-    for table in doc.tables:
-        for row in table.rows:
-            for cell in row.cells:
-                for paragraph in cell.paragraphs:
-                    _apply_to_paragraph(paragraph, _replace_all)
-    for paragraph in doc.paragraphs:
-        _apply_to_paragraph(paragraph, _replace_all)
+    def _replace_all_with_context(text: str, label_hint: str = "") -> str:
+        """替换所有标记，包括需要行内上下文的空描述标记。"""
+        text = _replace_full_markers(text)
+        text = _replace_empty_desc_markers(text, label_hint)
+        text = _replace_placeholders(text)
+        return text
 
-    # ── 第二步：处理简写标记 【P】【A】【M】────────────────
-    # 简写标记需要结合相邻标签来确定字段，所以按"标签+标记"对处理
+    # ── 第一步：处理完整标记和 {{}} 占位符（run 级别）────────
     for table in doc.tables:
         for row in table.rows:
             cells = row.cells
-            for i in range(len(cells) - 1):
-                label_text = _clean_label(cells[i].text)
-                value_text = cells[i + 1].text.strip()
+            for i in range(len(cells)):
+                label_hint = _find_cell_label_hint(cells, i)
+                for paragraph in cells[i].paragraphs:
+                    _apply_to_paragraph(paragraph, lambda t: _replace_all(t, label_hint))
 
-                # 检查值单元格是否只剩简写标记
-                stripped = value_text.strip()
-                if SIMPLE_MARKER_RE.fullmatch(stripped):
-                    # 根据标签找到 field_key
-                    rule = _match_description(label_text)
-                    if rule:
-                        field_key = rule[0]
-                        value = str(fields.get(field_key, ""))
-                        _set_cell_text(cells[i + 1], value)
+    for paragraph in doc.paragraphs:
+        label_hint = _extract_label_hint(paragraph.text)
+        _apply_to_paragraph(paragraph, lambda t: _replace_all(t, label_hint))
+
+    # ── 第一步半：处理空描述标记 【M:】（段落级别，需要完整上下文）──
+    for table in doc.tables:
+        for row in table.rows:
+            cells = row.cells
+            for i in range(len(cells)):
+                label_hint = _find_cell_label_hint(cells, i)
+                for paragraph in cells[i].paragraphs:
+                    _apply_to_paragraph_context(paragraph, lambda t: _replace_all_with_context(t, label_hint))
+
+    for paragraph in doc.paragraphs:
+        label_hint = _extract_label_hint(paragraph.text)
+        _apply_to_paragraph_context(paragraph, lambda t: _replace_all_with_context(t, label_hint))
+
+    # ── 第二步：处理简写标记 【P】【A】【M】────────────────
+    _process_simple_markers(doc, fields, label_fields)
 
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     doc.save(output_path)
     return output_path
+
+
+def _find_cell_label_hint(cells, idx: int) -> str:
+    """在表格中向前查找非标记、非空的标签文本。"""
+    for j in range(idx - 1, -1, -1):
+        lt = cells[j].text.strip()
+        if lt and not ANY_MARKER_RE.search(lt):
+            return re.sub(r'[：:]\s*$', '', lt).strip()
+    return ""
+
+
+def _apply_to_paragraph_context(paragraph, replace_fn):
+    """在段落完整文本级别替换（不逐 run 处理），确保有完整的行内上下文。"""
+    full_text = paragraph.text
+    if not (EMPTY_DESC_MARKER_RE.search(full_text) or
+            ANY_MARKER_RE.search(full_text) or
+            PLACEHOLDER_RE.search(full_text)):
+        return
+    replaced = replace_fn(full_text)
+    if replaced != full_text:
+        if paragraph.runs:
+            paragraph.runs[0].text = replaced
+            for run in paragraph.runs[1:]:
+                run.text = ""
+        else:
+            paragraph.text = replaced
+
+
+def _extract_label_hint(text: str) -> str:
+    """从文本中提取标签提示（"标签：" 后面跟着标记的模式）。"""
+    # 匹配 "标签 【X】" 或 "标签：【X】" 中的标签部分
+    pairs = re.findall(r'([^\s：:【】]{2,20}?)\s*[：:]*\s*【[PAM]', text)
+    if pairs:
+        # 取最后一个（最靠近标记的）标签
+        return re.sub(r'[：:：\s]+$', '', pairs[-1]).strip()
+    return ""
+
+
+def _process_simple_markers(doc, fields: dict, label_fields: dict):
+    """
+    处理简写标记 【P】【A】【M】。
+
+    策略：
+    1. 表格标签+值对：前一格为标签，后一格为简写标记 → 替换
+    2. 段落中："标签 【X】" 模式 → 在段落文本中替换
+    3. 混合内容中：简写标记嵌入在其他文本中 → 在文本中替换
+    """
+    def _resolve(label: str) -> str:
+        if label:
+            rule = _match_description(label)
+            if rule:
+                val = fields.get(rule[0], "")
+                if val:
+                    return val
+            val = label_fields.get(label, "")
+            if val:
+                return val
+        return ""
+
+    # ── 表格处理 ──
+    for table in doc.tables:
+        for row in table.rows:
+            cells = row.cells
+            for i in range(len(cells)):
+                cell_text = cells[i].text.strip()
+
+                # 情况1：整格只有简写标记 → 用前格标签推断
+                if SIMPLE_MARKER_RE.fullmatch(cell_text):
+                    label = _find_prev_label(cells, i)
+                    if label:
+                        value = _resolve(label)
+                        if value:
+                            _set_cell_text(cells[i], value)
+
+                # 情况2：混合内容中包含简写标记 → 在文本中替换
+                elif SIMPLE_MARKER_RE.search(cell_text) and not FULL_MARKER_RE.search(cell_text):
+                    label = _find_prev_label(cells, i)
+                    _replace_simple_in_cell(cells[i], label, fields, label_fields)
+
+    # ── 段落处理 ──
+    for paragraph in doc.paragraphs:
+        _replace_simple_in_paragraph(paragraph, fields, label_fields=label_fields)
+
+
+def _find_prev_label(cells, idx: int) -> str:
+    """在表格中向前查找非标记、非空的标签文本。"""
+    for j in range(idx - 1, -1, -1):
+        lt = cells[j].text.strip()
+        if lt and not ANY_MARKER_RE.search(lt):
+            return re.sub(r'[：:]\s*$', '', lt).strip()
+    return ""
+
+
+def _replace_simple_in_cell(cell, label_hint: str, fields: dict, label_fields: dict):
+    """在表格单元格的混合内容中替换简写标记。"""
+    for paragraph in cell.paragraphs:
+        _replace_simple_in_paragraph(paragraph, fields, label_hint, label_fields)
+
+
+def _replace_simple_in_paragraph(paragraph, fields: dict, global_label: str = "",
+                                  label_fields: dict = None):
+    """
+    在段落文本中替换简写标记。
+    优先使用行内 "标签+标记" 对推断，回退到全局标签。
+    """
+    if label_fields is None:
+        label_fields = {}
+    full_text = paragraph.text
+    if not SIMPLE_MARKER_RE.search(full_text):
+        return
+    # 已被完整标记处理过的跳过
+    if FULL_MARKER_RE.search(full_text):
+        return
+
+    def _resolve(label: str) -> str:
+        if label:
+            rule = _match_description(label)
+            if rule:
+                val = fields.get(rule[0], "")
+                if val:
+                    return val
+            val = label_fields.get(label, "")
+            if val:
+                return val
+        return ""
+
+    def _repl_simple(m):
+        """替换单个简写标记。"""
+        label = _extract_label_from_prefix(full_text[:m.start()]) or global_label
+        return _resolve(label)
+
+    new_text = SIMPLE_MARKER_RE.sub(_repl_simple, full_text)
+    if new_text != full_text:
+        if paragraph.runs:
+            paragraph.runs[0].text = new_text
+            for run in paragraph.runs[1:]:
+                run.text = ""
+        else:
+            paragraph.text = new_text
+
+
+def _extract_label_from_prefix(prefix: str) -> str:
+    """从标记前方的文本中提取最近的标签。"""
+    # 匹配 "中文标签：" 或 "中文标签 " 模式（出现在标记前方）
+    # 倒序查找，取最后一个匹配（最靠近标记的）
+    matches = re.findall(r'([^\s：:【】\d]{2,20}?)\s*[：:]*\s*$', prefix)
+    if matches:
+        return re.sub(r'[：:：\s]+$', '', matches[-1]).strip()
+    return ""
 
 
 def _clean_label(text: str) -> str:
@@ -113,7 +295,7 @@ def _apply_to_paragraph(paragraph, replace_fn):
             run.text = new_text
 
     full_text = paragraph.text
-    if FULL_MARKER_RE.search(full_text) or PLACEHOLDER_RE.search(full_text):
+    if ANY_MARKER_RE.search(full_text) or PLACEHOLDER_RE.search(full_text):
         replaced = replace_fn(full_text)
         if paragraph.runs:
             paragraph.runs[0].text = replaced
@@ -154,6 +336,23 @@ def build_fields_dict(form_fields: list) -> dict:
             result[f.field_key] = f.value or ""
         elif isinstance(f, dict):
             result[f.get("field_key", "")] = f.get("value", "") or ""
+    return result
+
+
+def build_label_fields(form_fields: list) -> dict:
+    """将表单字段列表转换为 field_label → value 的字典，用于标签匹配。"""
+    result = {}
+    for f in form_fields:
+        if hasattr(f, "field_key"):
+            label = f.field_label or ""
+            value = f.value or ""
+        elif isinstance(f, dict):
+            label = f.get("field_label", "")
+            value = f.get("value", "") or ""
+        else:
+            continue
+        if label and value:
+            result[label] = value
     return result
 
 
