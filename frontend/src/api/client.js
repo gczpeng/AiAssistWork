@@ -12,6 +12,10 @@ const client = axios.create({
 // 响应拦截：解包 ApiResponse，统一错误提示
 client.interceptors.response.use(
   (response) => {
+    // blob 类型直接返回（文件下载等场景）
+    if (response.config.responseType === 'blob') {
+      return response.data
+    }
     const res = response.data
     if (res.code !== 0) {
       message.error(res.message || '请求失败')

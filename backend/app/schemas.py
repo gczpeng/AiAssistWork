@@ -67,6 +67,11 @@ class TemplateOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class TemplateUpdate(BaseModel):
+    """模板更新（启停用等）。"""
+    is_active: bool | None = None
+
+
 # ── 模板字段 ──────────────────────────────────────────
 class TemplateFieldBase(BaseModel):
     field_key: str
@@ -148,7 +153,8 @@ class MaterialOut(BaseModel):
 class PreviewRequest(BaseModel):
     user_id: int = 1
     task_id: int
-    template_id: int
+    template_id: int | None = None  # 单模板时使用
+    template_ids: list[int] | None = None  # 多模板时使用
     scenario_type: str
     material_ids: list[int]
 
@@ -182,7 +188,8 @@ class PreviewResponse(BaseModel):
 # ── 生成请求 ──────────────────────────────────────────
 class GenerateRequest(BaseModel):
     task_id: int
-    template_id: int
+    template_id: int | None = None  # 单模板时使用
+    template_ids: list[int] | None = None  # 多模板时使用
     form_fields: list[FormField]
 
 

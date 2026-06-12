@@ -1,10 +1,17 @@
 import { useEffect, useState } from 'react'
 import {
   Table, Button, Space, Modal, Form, Input, Select, Upload, message, Card,
-  Typography, Tag, Switch, Divider, Badge, Empty, Alert, Spin,
+  Typography, Tag, Switch, Divider, Badge, Empty, Alert, Spin, Popconfirm,
 } from 'antd'
-import { PlusOutlined, UploadOutlined, DeleteOutlined, FileWordOutlined, ThunderboltOutlined } from '@ant-design/icons'
-import { getTemplates, uploadTemplate, getTemplateFields, updateTemplateFields, analyzeTemplate, analyzeExistingTemplate } from '../api/templateApi'
+import {
+  PlusOutlined, UploadOutlined, DeleteOutlined, FileWordOutlined,
+  ThunderboltOutlined, DownloadOutlined,
+} from '@ant-design/icons'
+import {
+  getTemplates, uploadTemplate, getTemplateFields, updateTemplateFields,
+  analyzeTemplate, analyzeExistingTemplate, deleteTemplate, updateTemplate,
+  downloadTemplateFile,
+} from '../api/templateApi'
 
 const { Title, Text, Paragraph } = Typography
 
@@ -35,32 +42,43 @@ const SCENARIO_COLOR = { travel: 'blue', reception: 'green', office_purchase: 'o
 export default function TemplateManagePage() {
   const [templates, setTemplates] = useState([])
   const [loading, setLoading] = useState(false)
+
+  // 上传模板弹窗
   const [uploadModalOpen, setUploadModalOpen] = useState(false)
+  const [uploadForm] = Form.useForm()
+  const [fileList, setFileList] = useState([])
+
+  // 字段配置弹窗
   const [fieldModalOpen, setFieldModalOpen] = useState(false)
   const [currentTemplateId, setCurrentTemplateId] = useState(null)
   const [currentTemplateName, setCurrentTemplateName] = useState('')
   const [fieldRows, setFieldRows] = useState([])
   const [analyzing, setAnalyzing] = useState(false)
-  const [uploadForm] = Form.useForm()
-  const [fileList, setFileList] = useState([])
 
   useEffect(() => {
-    loadTemplates()
+    loadData()
   }, [])
 
-  async function loadTemplates() {
+  async function loadData() {
     setLoading(true)
     try {
-      const data = await getTemplates()
+      const data = await getTemplates(null, true) // 加载全部模板（含停用）
       setTemplates(data || [])
     } catch {
-      // handled by interceptor
+      // handled
     } finally {
       setLoading(false)
     }
   }
 
-  // 上传模板并自动识别字段
+  // ── 模板上传 ──
+
+  function openUploadModal() {
+    uploadForm.resetFields()
+    setFileList([])
+    setUploadModalOpen(true)
+  }
+
   async function handleUploadSubmit() {
     try {
       const values = await uploadForm.validateFields()
@@ -75,13 +93,10 @@ export default function TemplateManagePage() {
       if (values.description) formData.append('description', values.description)
       if (values.scenario_type) formData.append('scenario_type', values.scenario_type)
 
-      // 上传模板
       const templateData = await uploadTemplate(formData)
       message.success('模板上传成功')
       setUploadModalOpen(false)
-      uploadForm.resetFields()
-      setFileList([])
-      await loadTemplates()
+      await loadData()
 
       // 自动识别字段
       if (templateData?.id) {
@@ -92,7 +107,8 @@ export default function TemplateManagePage() {
     }
   }
 
-  // 自动识别字段（上传后调用）
+  // ── 字段配置 ──
+
   async function autoAnalyzeFields(templateId, templateName, file) {
     setAnalyzing(true)
     setCurrentTemplateId(templateId)
@@ -117,7 +133,6 @@ export default function TemplateManagePage() {
     }
   }
 
-  // 手动触发识别（在字段配置弹窗中点击）
   async function handleAutoDetect() {
     setAnalyzing(true)
     try {
@@ -135,7 +150,6 @@ export default function TemplateManagePage() {
     }
   }
 
-  // 打开字段配置弹窗
   async function openFieldEditor(template) {
     setCurrentTemplateId(template.id)
     setCurrentTemplateName(template.name)
@@ -205,7 +219,45 @@ export default function TemplateManagePage() {
     }
   }
 
-  // 按报销类型分组
+  // ── 模板操作（删除/启停/下载）──
+
+  async function handleDeleteTemplate(template) {
+    try {
+      await deleteTemplate(template.id)
+      message.success('模板已删除')
+      await loadData()
+    } catch {
+      // handled
+    }
+  }
+
+  async function handleToggleActive(template) {
+    try {
+      await updateTemplate(template.id, { is_active: !template.is_active })
+      await loadData()
+    } catch {
+      // handled
+    }
+  }
+
+  async function handleDownload(template) {
+    try {
+      const blob = await downloadTemplateFile(template.id)
+      const url = window.URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${template.name}.docx`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      window.URL.revokeObjectURL(url)
+    } catch {
+      message.error('下载失败')
+    }
+  }
+
+  // ── 按场景类型分组 ──
+
   const groupedTemplates = {}
   templates.forEach((t) => {
     const key = t.scenario_type || '通用'
@@ -213,7 +265,7 @@ export default function TemplateManagePage() {
     groupedTemplates[key].push(t)
   })
 
-  const columns = [
+  const templateColumns = [
     {
       title: '模板',
       key: 'template',
@@ -234,14 +286,33 @@ export default function TemplateManagePage() {
       dataIndex: 'is_active',
       key: 'is_active',
       width: 80,
-      render: (v) => v ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>,
+      render: (v, record) => (
+        <Tag
+          color={v ? 'green' : 'default'}
+          style={{ cursor: 'pointer' }}
+          onClick={() => handleToggleActive(record)}
+        >
+          {v ? '启用' : '停用'}
+        </Tag>
+      ),
     },
     {
       title: '操作',
       key: 'action',
-      width: 120,
+      width: 260,
       render: (_, record) => (
-        <Button size="small" type="link" onClick={() => openFieldEditor(record)}>配置字段</Button>
+        <Space size="small">
+          <Button size="small" type="link" onClick={() => openFieldEditor(record)}>配置字段</Button>
+          <Button size="small" type="link" icon={<DownloadOutlined />} onClick={() => handleDownload(record)}>下载</Button>
+          <Popconfirm
+            title={`确定删除「${record.name}」？`}
+            onConfirm={() => handleDeleteTemplate(record)}
+            okText="删除"
+            cancelText="取消"
+          >
+            <Button size="small" type="link" danger icon={<DeleteOutlined />}>删除</Button>
+          </Popconfirm>
+        </Space>
       ),
     },
   ]
@@ -250,7 +321,7 @@ export default function TemplateManagePage() {
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
         <Title level={4} style={{ margin: 0 }}>模板管理</Title>
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => setUploadModalOpen(true)}>
+        <Button type="primary" icon={<PlusOutlined />} onClick={openUploadModal}>
           上传模板
         </Button>
       </div>
@@ -259,39 +330,41 @@ export default function TemplateManagePage() {
         每种报销类型可对应多个不同格式的申请单模板，分别上传并配置各自的字段映射。
       </Paragraph>
 
-      {templates.length === 0 && !loading ? (
-        <Card>
-          <Empty description="暂无模板，请点击「上传模板」添加" />
-        </Card>
-      ) : (
-        Object.entries(groupedTemplates).map(([scenarioKey, groupTemplates]) => (
-          <Card
-            key={scenarioKey}
-            title={
-              <Space>
-                <Tag color={SCENARIO_COLOR[scenarioKey] || 'default'}>
-                  {SCENARIO_LABEL[scenarioKey] || scenarioKey}
-                </Tag>
-                <Badge count={groupTemplates.length} style={{ backgroundColor: '#1677ff' }} />
-                <Text type="secondary" style={{ fontSize: 13 }}>
-                  {groupTemplates.length} 个模板
-                </Text>
-              </Space>
-            }
-            size="small"
-            style={{ marginBottom: 16 }}
-          >
-            <Table
-              columns={columns}
-              dataSource={groupTemplates}
-              rowKey="id"
-              loading={loading}
-              pagination={false}
-              size="small"
-            />
+      <Spin spinning={loading}>
+        {templates.length === 0 && !loading ? (
+          <Card>
+            <Empty description="暂无模板，请点击「上传模板」添加" />
           </Card>
-        ))
-      )}
+        ) : (
+          Object.entries(groupedTemplates).map(([scenarioKey, groupTemplates]) => (
+            <Card
+              key={scenarioKey}
+              title={
+                <Space>
+                  <Tag color={SCENARIO_COLOR[scenarioKey] || 'default'}>
+                    {SCENARIO_LABEL[scenarioKey] || scenarioKey}
+                  </Tag>
+                  <Badge count={groupTemplates.length} style={{ backgroundColor: '#1677ff' }} />
+                  <Text type="secondary" style={{ fontSize: 13 }}>
+                    {groupTemplates.length} 个模板
+                  </Text>
+                </Space>
+              }
+              size="small"
+              style={{ marginBottom: 16 }}
+            >
+              <Table
+                columns={templateColumns}
+                dataSource={groupTemplates}
+                rowKey="id"
+                loading={loading}
+                pagination={false}
+                size="small"
+              />
+            </Card>
+          ))
+        )}
+      </Spin>
 
       {/* 上传模板弹窗 */}
       <Modal

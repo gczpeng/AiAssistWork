@@ -1,9 +1,10 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import {
-  Steps, Button, Card, Select, Space, message, Spin, Result, Divider, Row, Col, Typography, Tag, Empty,
+  Steps, Button, Card, Select, Space, message, Spin, Divider, Row, Col, Typography, Tag, Empty, Checkbox,
 } from 'antd'
 import {
-  SelectOutlined, UploadOutlined, ScanOutlined, EditOutlined, FileZipOutlined, FileWordOutlined, CheckCircleOutlined,
+  SelectOutlined, UploadOutlined, ScanOutlined, EditOutlined, FileZipOutlined,
+  FileWordOutlined, CheckCircleOutlined,
 } from '@ant-design/icons'
 import MaterialUploader from '../components/MaterialUploader'
 import RecognitionResultPanel from '../components/RecognitionResultPanel'
@@ -11,7 +12,6 @@ import FieldEditor from '../components/FieldEditor'
 import GenerateResult from '../components/GenerateResult'
 import { getTemplates } from '../api/templateApi'
 import { createTask, preview, generate } from '../api/reimbursementApi'
-import client from '../api/client'
 
 const { Title, Text } = Typography
 
@@ -20,6 +20,8 @@ const SCENARIO_OPTIONS = [
   { value: 'reception', label: '接待报销' },
   { value: 'office_purchase', label: '办公采购报销' },
 ]
+
+const SCENARIO_LABEL = { travel: '差旅报销', reception: '接待报销', office_purchase: '办公采购报销' }
 
 const steps = [
   { title: '选择类型', icon: <SelectOutlined /> },
@@ -35,8 +37,8 @@ export default function ExpensePage() {
 
   // 步骤 1：选择
   const [scenarioType, setScenarioType] = useState(null)
-  const [selectedTemplate, setSelectedTemplate] = useState(null)
-  const [templates, setTemplates] = useState([])
+  const [templates, setTemplates] = useState([])                // 当前场景下的所有模板
+  const [selectedTemplateIds, setSelectedTemplateIds] = useState([]) // 勾选的模板 ID
 
   // 步骤 2：材料
   const [uploadedMaterials, setUploadedMaterials] = useState([])
@@ -53,30 +55,56 @@ export default function ExpensePage() {
   // 任务 ID
   const [taskId, setTaskId] = useState(null)
 
-  useEffect(() => {
-    loadTemplates()
-  }, [])
-
-  async function loadTemplates() {
+  // 选择场景后加载该场景的模板
+  const loadTemplates = useCallback(async (type) => {
+    if (!type) return
     try {
-      const data = await getTemplates()
-      setTemplates(data || [])
+      const data = await getTemplates(type)
+      const list = data || []
+      setTemplates(list)
+      // 默认全选
+      setSelectedTemplateIds(list.map((t) => t.id))
     } catch {
       // handled
     }
+  }, [])
+
+  // 场景切换时重置模板选择
+  function handleScenarioChange(v) {
+    setScenarioType(v)
+    setSelectedTemplateIds([])
+    setTemplates([])
+    setTaskId(null)
+    loadTemplates(v)
+  }
+
+  function handleToggleTemplate(templateId) {
+    setSelectedTemplateIds((prev) =>
+      prev.includes(templateId)
+        ? prev.filter((id) => id !== templateId)
+        : [...prev, templateId]
+    )
+  }
+
+  function handleToggleAll(checked) {
+    setSelectedTemplateIds(checked ? templates.map((t) => t.id) : [])
   }
 
   // 步骤 1 → 2
   async function handleStartExpense() {
-    if (!scenarioType || !selectedTemplate) {
-      message.warning('请选择报销类型和模板')
+    if (!scenarioType) {
+      message.warning('请选择报销类型')
+      return
+    }
+    if (!selectedTemplateIds.length) {
+      message.warning('请至少选择一个模板')
       return
     }
     setLoading(true)
     try {
       const task = await createTask({
         user_id: 1,
-        template_id: selectedTemplate,
+        template_id: selectedTemplateIds[0],
         scenario_type: scenarioType,
       })
       setTaskId(task.id)
@@ -107,7 +135,7 @@ export default function ExpensePage() {
       const data = await preview({
         user_id: 1,
         task_id: taskId,
-        template_id: selectedTemplate,
+        template_ids: selectedTemplateIds,
         scenario_type: scenarioType,
         material_ids: uploadedMaterials.map((m) => m.id),
       })
@@ -141,7 +169,7 @@ export default function ExpensePage() {
     try {
       const data = await generate({
         task_id: taskId,
-        template_id: selectedTemplate,
+        template_ids: selectedTemplateIds,
         form_fields: formFields,
       })
       setGenerateResult(data)
@@ -158,13 +186,17 @@ export default function ExpensePage() {
   function handleReset() {
     setCurrent(0)
     setScenarioType(null)
-    setSelectedTemplate(null)
+    setTemplates([])
+    setSelectedTemplateIds([])
     setUploadedMaterials([])
     setPreviewData(null)
     setFormFields([])
     setGenerateResult(null)
     setTaskId(null)
   }
+
+  const allChecked = templates.length > 0 && selectedTemplateIds.length === templates.length
+  const indeterminate = selectedTemplateIds.length > 0 && selectedTemplateIds.length < templates.length
 
   return (
     <div>
@@ -181,7 +213,7 @@ export default function ExpensePage() {
               <Text strong style={{ display: 'block', marginBottom: 8 }}>第一步：选择报销类型</Text>
               <Select
                 value={scenarioType}
-                onChange={(v) => { setScenarioType(v); setSelectedTemplate(null); setTaskId(null) }}
+                onChange={handleScenarioChange}
                 options={SCENARIO_OPTIONS}
                 placeholder="请选择报销类型"
                 style={{ width: '100%' }}
@@ -191,72 +223,63 @@ export default function ExpensePage() {
 
             {scenarioType && (
               <div>
-                <Text strong style={{ display: 'block', marginBottom: 8 }}>第二步：选择申请单模板</Text>
-                {(() => {
-                  const matchedTemplates = templates.filter((t) => t.scenario_type === scenarioType)
-                  if (!matchedTemplates.length) {
-                    return (
-                      <Empty
-                        description="该类型暂无模板，请先在「模板管理」中上传"
-                        image={Empty.PRESENTED_IMAGE_SIMPLE}
+                <Text strong style={{ display: 'block', marginBottom: 8 }}>
+                  第二步：选择要填写的表格（默认全选，可取消勾选）
+                </Text>
+                {templates.length === 0 ? (
+                  <Empty
+                    description={`暂无「${SCENARIO_LABEL[scenarioType] || scenarioType}」类型的模板，请先在「模板管理」中上传`}
+                    image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  />
+                ) : templates.length === 1 ? (
+                  // 单模板直接展示已选卡片
+                  <Card size="small" style={{ background: '#f6ffed', borderColor: '#b7eb8f' }}>
+                    <Space>
+                      <FileWordOutlined style={{ fontSize: 20, color: '#1677ff' }} />
+                      <div>
+                        <Text strong>{templates[0].name}</Text>
+                        {templates[0].description && (
+                          <>
+                            <br />
+                            <Text type="secondary" style={{ fontSize: 12 }}>{templates[0].description}</Text>
+                          </>
+                        )}
+                      </div>
+                      <CheckCircleOutlined style={{ color: '#52c41a', fontSize: 18 }} />
+                    </Space>
+                  </Card>
+                ) : (
+                  // 多模板展示勾选列表
+                  <Card size="small" style={{ background: '#fafafa' }}>
+                    <div style={{ marginBottom: 8 }}>
+                      <Checkbox
+                        checked={allChecked}
+                        indeterminate={indeterminate}
+                        onChange={(e) => handleToggleAll(e.target.checked)}
                       >
-                        <Button type="primary" onClick={() => window.location.hash = '/templates'}>
-                          去上传模板
-                        </Button>
-                      </Empty>
-                    )
-                  }
-                  if (matchedTemplates.length === 1) {
-                    // 只有一个模板时直接选中
-                    const t = matchedTemplates[0]
-                    if (selectedTemplate !== t.id) setSelectedTemplate(t.id)
-                    return (
-                      <Card size="small" style={{ background: '#f6ffed', borderColor: '#b7eb8f' }}>
-                        <Space>
-                          <FileWordOutlined style={{ fontSize: 20, color: '#1677ff' }} />
-                          <div>
-                            <Text strong>{t.name}</Text>
-                            {t.description && <><br/><Text type="secondary" style={{ fontSize: 12 }}>{t.description}</Text></>}
-                          </div>
-                          <CheckCircleOutlined style={{ color: '#52c41a', fontSize: 18 }} />
-                        </Space>
-                      </Card>
-                    )
-                  }
-                  // 多个模板时用卡片选择
-                  return (
-                    <Row gutter={[12, 12]}>
-                      {matchedTemplates.map((t) => (
-                        <Col span={8} key={t.id}>
-                          <Card
-                            hoverable
-                            size="small"
-                            onClick={() => setSelectedTemplate(t.id)}
-                            style={{
-                              borderColor: selectedTemplate === t.id ? '#1677ff' : '#d9d9d9',
-                              background: selectedTemplate === t.id ? '#e6f4ff' : '#fff',
-                            }}
+                        <Text strong>全选</Text>
+                      </Checkbox>
+                      <Tag color="blue" style={{ marginLeft: 8 }}>
+                        {selectedTemplateIds.length} / {templates.length} 个模板
+                      </Tag>
+                    </div>
+                    <Row gutter={[8, 8]}>
+                      {templates.map((t) => (
+                        <Col key={t.id}>
+                          <Checkbox
+                            checked={selectedTemplateIds.includes(t.id)}
+                            onChange={() => handleToggleTemplate(t.id)}
                           >
-                            <Space direction="vertical" size={4} style={{ width: '100%' }}>
-                              <Space>
-                                {selectedTemplate === t.id
-                                  ? <CheckCircleOutlined style={{ color: '#1677ff', fontSize: 18 }} />
-                                  : <FileWordOutlined style={{ fontSize: 18, color: '#999' }} />
-                                }
-                                <Text strong>{t.name}</Text>
-                              </Space>
-                              {t.description && (
-                                <Text type="secondary" style={{ fontSize: 12 }}>
-                                  {t.description}
-                                </Text>
-                              )}
+                            <Space size={4}>
+                              <FileWordOutlined style={{ color: '#1677ff' }} />
+                              <span>{t.name}</span>
                             </Space>
-                          </Card>
+                          </Checkbox>
                         </Col>
                       ))}
                     </Row>
-                  )
-                })()}
+                  </Card>
+                )}
               </div>
             )}
 

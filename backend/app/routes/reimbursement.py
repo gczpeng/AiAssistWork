@@ -64,14 +64,20 @@ async def preview(
 ):
     """
     触发 OCR + LLM + 字段合并，生成预填表单预览。
-
-    这是核心接口：将个人档案、AI 识别结果、模板必填字段合并为统一表单。
+    支持单模板和多模板（多模板合并，共享字段去重）。
     """
     user_id = body.user_id
     task_id = body.task_id
-    template_id = body.template_id
     scenario_type = body.scenario_type
     material_ids = body.material_ids
+
+    # 确定要处理的模板 ID 列表
+    if body.template_ids:
+        template_ids = body.template_ids
+    elif body.template_id:
+        template_ids = [body.template_id]
+    else:
+        return ApiResponse(code=1, message="未指定模板")
 
     # 1. 获取用户档案
     result = await db.execute(select(User).where(User.id == user_id))
@@ -83,25 +89,28 @@ async def preview(
             if val is not None:
                 profile_dict[col.name] = str(val)
 
-    # 2. 获取模板字段配置
-    result = await db.execute(
-        select(TemplateField)
-        .where(TemplateField.template_id == template_id)
-        .order_by(TemplateField.sort_order)
-    )
-    template_fields = [
-        {
-            "field_key": f.field_key,
-            "field_label": f.field_label,
-            "placeholder": f.placeholder,
-            "required": f.required,
-            "source_type": f.source_type,
-            "field_type": f.field_type,
-            "options": json.loads(f.options) if f.options else None,
-            "sort_order": f.sort_order,
-        }
-        for f in result.scalars().all()
-    ]
+    # 2. 获取所有模板的字段配置并去重合并
+    seen_keys = set()
+    template_fields = []
+    for tid in template_ids:
+        result = await db.execute(
+            select(TemplateField)
+            .where(TemplateField.template_id == tid)
+            .order_by(TemplateField.sort_order)
+        )
+        for f in result.scalars().all():
+            if f.field_key not in seen_keys:
+                seen_keys.add(f.field_key)
+                template_fields.append({
+                    "field_key": f.field_key,
+                    "field_label": f.field_label,
+                    "placeholder": f.placeholder,
+                    "required": f.required,
+                    "source_type": f.source_type,
+                    "field_type": f.field_type,
+                    "options": json.loads(f.options) if f.options else None,
+                    "sort_order": f.sort_order,
+                })
 
     # 3. 获取材料并进行 OCR + LLM 抽取
     result = await db.execute(
@@ -113,15 +122,12 @@ async def preview(
     materials_summary = []
 
     for mat in materials:
-        # 材料摘要
         summary = generate_summary(mat.material_type, mat.ocr_text or "")
         materials_summary.append(MaterialSummary(
             material_id=mat.id,
             material_type=mat.material_type,
             summary=summary,
         ))
-
-        # LLM 字段抽取
         extracted = llm_extract_fields(scenario_type, mat.material_type, mat.ocr_text or "")
         all_extracted.extend(extracted)
 
@@ -152,17 +158,20 @@ async def generate_docs(
 ):
     """
     确认字段并生成 Word 文档和 ZIP 材料包。
+    支持单模板和多模板生成。
     """
     # 校验必填字段
     missing = [f.field_label for f in body.form_fields if f.required and not f.value]
     if missing:
         return ApiResponse(code=1, message=f"以下必填字段未填写: {', '.join(missing)}")
 
-    # 获取模板
-    result = await db.execute(select(Template).where(Template.id == body.template_id))
-    template = result.scalar_one_or_none()
-    if not template:
-        return ApiResponse(code=1, message="模板不存在")
+    # 确定模板列表
+    if body.template_ids:
+        template_ids = body.template_ids
+    elif body.template_id:
+        template_ids = [body.template_id]
+    else:
+        return ApiResponse(code=1, message="未指定模板")
 
     # 获取任务
     result = await db.execute(select(ReimbursementTask).where(ReimbursementTask.id == body.task_id))
@@ -176,18 +185,30 @@ async def generate_docs(
     # 构建字段字典
     fields_dict = build_fields_dict(body.form_fields)
     label_fields = build_label_fields(body.form_fields)
-    docx_name = f"报销申请_{task.scenario_type}_{body.task_id}.docx"
-    docx_path = str(output_dir / docx_name)
-    fill_word_template(template.file_path, fields_dict, docx_path, label_fields)
 
-    # 记录生成的 Word 文件
-    docx_record = GeneratedFile(
-        task_id=body.task_id,
-        file_name=docx_name,
-        file_path=docx_path,
-        file_type="docx",
-    )
-    db.add(docx_record)
+    # 对每个模板分别生成填充后的 docx
+    docx_records = []
+    docx_paths = []
+
+    for tid in template_ids:
+        result = await db.execute(select(Template).where(Template.id == tid))
+        template = result.scalar_one_or_none()
+        if not template:
+            continue
+
+        docx_name = f"{template.name}.docx"
+        docx_path = str(output_dir / docx_name)
+        fill_word_template(template.file_path, fields_dict, docx_path, label_fields)
+        docx_paths.append(docx_path)
+
+        record = GeneratedFile(
+            task_id=body.task_id,
+            file_name=docx_name,
+            file_path=docx_path,
+            file_type="docx",
+        )
+        db.add(record)
+        docx_records.append(record)
 
     # 获取关联的材料文件
     result = await db.execute(
@@ -196,8 +217,8 @@ async def generate_docs(
     materials = result.scalars().all()
     material_paths = [m.file_path for m in materials if m.file_path]
 
-    # 生成 ZIP 包
-    zip_path = generate_package(docx_path, material_paths, str(output_dir))
+    # 生成 ZIP 包（包含所有 docx + 佐证材料）
+    zip_path = generate_package(docx_paths, material_paths, str(output_dir))
     zip_name = Path(zip_path).name
     zip_record = GeneratedFile(
         task_id=body.task_id,
@@ -210,13 +231,14 @@ async def generate_docs(
     # 更新任务状态
     task.status = "generated"
     await db.commit()
-    await db.refresh(docx_record)
+    for r in docx_records:
+        await db.refresh(r)
     await db.refresh(zip_record)
 
     from app.schemas import GeneratedFileOut
     return ApiResponse(data=GenerateResponse(
         task_id=body.task_id,
-        files=[GeneratedFileOut.model_validate(docx_record)],
+        files=[GeneratedFileOut.model_validate(r) for r in docx_records],
         zip_file=GeneratedFileOut.model_validate(zip_record),
     ))
 

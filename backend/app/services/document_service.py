@@ -411,20 +411,25 @@ def _apply_to_paragraph(paragraph, replace_fn):
 
 
 def generate_package(
-    filled_docx_path: str,
+    filled_docx_paths: str | list[str],
     material_paths: list[str],
     output_dir: str,
 ) -> str:
-    """生成 ZIP 材料包。"""
+    """生成 ZIP 材料包。支持单个或多个 docx 文件。"""
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     zip_path = output_dir / "报销材料包.zip"
 
+    # 兼容单文件字符串输入
+    if isinstance(filled_docx_paths, str):
+        filled_docx_paths = [filled_docx_paths]
+
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        docx_file = Path(filled_docx_path)
-        if docx_file.exists():
-            zf.write(docx_file, docx_file.name)
+        for docx_path in filled_docx_paths:
+            docx_file = Path(docx_path)
+            if docx_file.exists():
+                zf.write(docx_file, docx_file.name)
 
         materials_dir = "佐证材料"
         for mat_path in material_paths:

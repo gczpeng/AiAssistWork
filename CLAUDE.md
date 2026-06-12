@@ -59,17 +59,17 @@ cd frontend && npx vite build
 
 ## Architecture
 
-**Core pipeline:** Upload materials → OCR text extraction → Material classification → LLM field extraction → Merge fields (profile + AI + template) → User review/fill gaps → Fill Word template → Export ZIP package.
+**Core pipeline:** Upload materials → OCR text extraction → Material classification → LLM field extraction → Merge fields (profile + AI + template, multi-template dedup) → User review/fill gaps → Fill multiple Word templates → Export ZIP package.
 
 **Backend services:**
 - `file_service` — save uploads, stream downloads
 - `ocr_service` — extract text + classify material type (mock data keyed by filename keywords)
 - `llm_service` — extract structured JSON fields by scenario×material type (mock)
 - `field_service` — `merge_fields()` combines profile/AI/template fields; `get_missing_fields()` for validation
-- `document_service` — `fill_word_template()` replaces `{{key}}` in docx; `generate_package()` creates ZIP
+- `document_service` — `fill_word_template()` replaces `{{key}}` in docx; `generate_package()` creates ZIP (supports multiple docx files)
 - `history_service` — operation log recording
 
-**Frontend flow (ExpensePage):** 5-step wizard via Ant Design Steps: select type+template → upload materials → AI recognition results → field editor (color-coded by status) → generate & download.
+**Frontend flow (ExpensePage):** 5-step wizard via Ant Design Steps: select scenario type → auto-load templates (checkbox, default all selected) → upload materials → AI recognition results (multi-template field merge) → field editor (color-coded by status) → generate multi-template Word + ZIP & download.
 
 **Field status colors:** gray=profile_filled, blue=auto_filled, red=missing, orange=modified, green=confirmed.
 
@@ -80,6 +80,7 @@ cd frontend && npx vite build
 ## Key Conventions
 
 - **Config-driven fields:** Template field mappings in `template_fields` table, not hardcoded. New scenarios = new template + field configs only.
+- **Multi-template per scenario:** Templates are grouped by `scenario_type` (no separate group table). Users can check/uncheck which templates to generate in the expense flow.
 - **MVP user:** No auth; `DEFAULT_USER_ID = 1` hardcoded in config.
 - **Word placeholders:** Must be `{{field_key}}` format. The `fill_word_template()` function handles paragraphs and table cells.
 - **All file paths:** Use `pathlib.Path` for cross-platform compatibility.
