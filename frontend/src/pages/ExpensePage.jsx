@@ -341,9 +341,14 @@ export default function ExpensePage() {
             <Divider />
             <GenerateResult result={generateResult} />
             <div style={{ marginTop: 24, textAlign: 'center' }}>
-              <Button type="primary" size="large" onClick={handleReset}>
-                发起新的报销
-              </Button>
+              <Space size="middle">
+                <Button size="large" onClick={() => setCurrent(3)}>
+                  返回修改
+                </Button>
+                <Button type="primary" size="large" onClick={handleReset}>
+                  发起新的报销
+                </Button>
+              </Space>
             </div>
           </Card>
         )}

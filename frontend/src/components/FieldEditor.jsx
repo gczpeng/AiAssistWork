@@ -1,6 +1,6 @@
 import { Card, Input, DatePicker, InputNumber, Tag, Space, Typography, Row, Col, Radio } from 'antd'
 import dayjs from 'dayjs'
-import { CheckCircleOutlined, EditOutlined, ExclamationCircleOutlined, RobotOutlined, UserOutlined } from '@ant-design/icons'
+import { CheckCircleOutlined, ExclamationCircleOutlined, RobotOutlined, UserOutlined } from '@ant-design/icons'
 
 const { Text } = Typography
 const { TextArea } = Input
@@ -9,7 +9,6 @@ const STATUS_CONFIG = {
   profile_filled: { label: '来自档案', color: 'default', icon: <UserOutlined /> },
   auto_filled: { label: 'AI 识别', color: 'blue', icon: <RobotOutlined /> },
   missing: { label: '需补齐', color: 'red', icon: <ExclamationCircleOutlined /> },
-  modified: { label: '已修改', color: 'orange', icon: <EditOutlined /> },
   confirmed: { label: '已确认', color: 'green', icon: <CheckCircleOutlined /> },
 }
 
@@ -17,8 +16,8 @@ export default function FieldEditor({ fields = [], onChange }) {
   function handleFieldChange(fieldKey, value) {
     const updated = fields.map((f) => {
       if (f.field_key === fieldKey) {
-        const status = f.status === 'missing' ? 'modified' : (f.status === 'profile_filled' || f.status === 'auto_filled') ? 'modified' : f.status
-        return { ...f, value: String(value ?? ''), status }
+        // 记住原始来源，字段保留在原分组中，不再切换到 modified
+        return { ...f, value: String(value ?? ''), modified: true }
       }
       return f
     })
@@ -44,8 +43,13 @@ export default function FieldEditor({ fields = [], onChange }) {
       case 'date':
         return (
           <DatePicker
-            value={value ? dayjs(value) : undefined}
-            onChange={(_, dateString) => handleFieldChange(field.field_key, dateString)}
+            value={value ? dayjs(value, 'YYYY-MM-DD') : undefined}
+            onChange={(date) => {
+              // 内部统一存储 YYYY-MM-DD，展示用中文年月日
+              const formatted = date ? date.format('YYYY-MM-DD') : ''
+              handleFieldChange(field.field_key, formatted)
+            }}
+            format="YYYY年MM月DD日"
             placeholder="请选择日期"
             style={{ width: '100%' }}
           />
@@ -79,16 +83,26 @@ export default function FieldEditor({ fields = [], onChange }) {
     }
   }
 
-  // 按状态分组显示
+  // 按状态分组显示（modified 的字段保留在原始分组中）
   const grouped = {
-    profile_filled: fields.filter((f) => f.status === 'profile_filled'),
-    auto_filled: fields.filter((f) => f.status === 'auto_filled'),
-    modified: fields.filter((f) => f.status === 'modified'),
     missing: fields.filter((f) => f.status === 'missing'),
+    auto_filled: fields.filter((f) => f.status === 'auto_filled'),
+    profile_filled: fields.filter((f) => f.status === 'profile_filled'),
   }
 
   function fieldColSpan(field) {
     return field.field_type === 'select' ? 24 : 12
+  }
+
+  // 字段标签：名称 + 必填标记 + 已修改小标记
+  function fieldLabel(field) {
+    return (
+      <Space size={4} style={{ marginBottom: 4 }}>
+        <Text strong>{field.field_label}</Text>
+        {field.required && <Tag color="red">必填</Tag>}
+        {field.modified && <Tag color="orange" style={{ fontSize: 11 }}>已修改</Tag>}
+      </Space>
+    )
   }
 
   return (
@@ -104,33 +118,7 @@ export default function FieldEditor({ fields = [], onChange }) {
             {grouped.missing.map((field) => (
               <Col span={fieldColSpan(field)} key={field.field_key}>
                 <div>
-                  <Space size={4} style={{ marginBottom: 4 }}>
-                    <Text strong>{field.field_label}</Text>
-                    {field.required && <Tag color="red">必填</Tag>}
-                  </Space>
-                  {renderInput(field)}
-                </div>
-              </Col>
-            ))}
-          </Row>
-        </Card>
-      )}
-
-      {/* 已修改的字段 */}
-      {grouped.modified.length > 0 && (
-        <Card
-          title={<span style={{ color: '#fa8c16' }}><EditOutlined /> 已修改的字段</span>}
-          size="small"
-          style={{ marginBottom: 16 }}
-        >
-          <Row gutter={[16, 12]}>
-            {grouped.modified.map((field) => (
-              <Col span={fieldColSpan(field)} key={field.field_key}>
-                <div>
-                  <Space size={4} style={{ marginBottom: 4 }}>
-                    <Text strong>{field.field_label}</Text>
-                    {field.required && <Tag color="red">必填</Tag>}
-                  </Space>
+                  {fieldLabel(field)}
                   {renderInput(field)}
                 </div>
               </Col>
@@ -150,10 +138,7 @@ export default function FieldEditor({ fields = [], onChange }) {
             {grouped.auto_filled.map((field) => (
               <Col span={fieldColSpan(field)} key={field.field_key}>
                 <div>
-                  <Space size={4} style={{ marginBottom: 4 }}>
-                    <Text strong>{field.field_label}</Text>
-                    {field.required && <Tag color="red">必填</Tag>}
-                  </Space>
+                  {fieldLabel(field)}
                   {renderInput(field)}
                 </div>
               </Col>
@@ -173,10 +158,7 @@ export default function FieldEditor({ fields = [], onChange }) {
             {grouped.profile_filled.map((field) => (
               <Col span={fieldColSpan(field)} key={field.field_key}>
                 <div>
-                  <Space size={4} style={{ marginBottom: 4 }}>
-                    <Text strong>{field.field_label}</Text>
-                    {field.required && <Tag>必填</Tag>}
-                  </Space>
+                  {fieldLabel(field)}
                   {renderInput(field)}
                 </div>
               </Col>

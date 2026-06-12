@@ -203,11 +203,29 @@ def _process_checkboxes(doc, fields: dict):
         if not selected_value:
             return text
 
+        # 确定选中项：精确匹配优先，否则降级为包含匹配
+        option_names = [opt[1] for opt in options]
+        matched_option = None
+        # 第一轮：精确匹配
+        for name in option_names:
+            if name == selected_value:
+                matched_option = name
+                break
+        # 第二轮：包含匹配（值是选项的子串，或选项是值的子串）
+        if matched_option is None and len(selected_value) >= 2:
+            for name in option_names:
+                if selected_value in name or name in selected_value:
+                    matched_option = name
+                    break
+
+        if matched_option is None:
+            return text  # 无匹配项，保持原样
+
         # 执行替换：选中项 □→☑，未选中项 ☑→□
         def _toggle(m):
             box_char = m.group(1)
             option_name = m.group(2)
-            if option_name == selected_value:
+            if option_name == matched_option:
                 return '☑' + option_name
             else:
                 return '□' + option_name
@@ -417,29 +435,50 @@ def generate_package(
     return str(zip_path)
 
 
+def _format_date_cn(value: str) -> str:
+    """将 YYYY-MM-DD 或 YYYY/M/D 格式的日期转为 YYYY年M月D日。"""
+    if not value:
+        return value
+    m = re.match(r'(\d{4})[-/](\d{1,2})[-/](\d{1,2})', str(value))
+    if m:
+        return f'{m.group(1)}年{int(m.group(2))}月{int(m.group(3))}日'
+    return value
+
+
 def build_fields_dict(form_fields: list) -> dict:
-    """将表单字段列表转换为 field_key → value 的字典。"""
+    """将表单字段列表转换为 field_key → value 的字典。日期字段自动转为中文格式。"""
     result = {}
     for f in form_fields:
         if hasattr(f, "field_key"):
-            result[f.field_key] = f.value or ""
+            value = f.value or ""
+            field_type = getattr(f, "field_type", "text")
         elif isinstance(f, dict):
-            result[f.get("field_key", "")] = f.get("value", "") or ""
+            value = f.get("value", "") or ""
+            field_type = f.get("field_type", "text")
+        else:
+            continue
+        if field_type == "date":
+            value = _format_date_cn(value)
+        result[f.field_key if hasattr(f, "field_key") else f.get("field_key", "")] = value
     return result
 
 
 def build_label_fields(form_fields: list) -> dict:
-    """将表单字段列表转换为 field_label → value 的字典，用于标签匹配。"""
+    """将表单字段列表转换为 field_label → value 的字典，用于标签匹配。日期字段自动转为中文格式。"""
     result = {}
     for f in form_fields:
         if hasattr(f, "field_key"):
             label = f.field_label or ""
             value = f.value or ""
+            field_type = getattr(f, "field_type", "text")
         elif isinstance(f, dict):
             label = f.get("field_label", "")
             value = f.get("value", "") or ""
+            field_type = f.get("field_type", "text")
         else:
             continue
+        if field_type == "date":
+            value = _format_date_cn(value)
         if label and value:
             result[label] = value
     return result
